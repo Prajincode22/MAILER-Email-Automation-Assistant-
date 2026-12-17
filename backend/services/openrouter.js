@@ -25,25 +25,50 @@ async function getLiveFreeModels() {
   }
 }
 
+// Helper: turns "NxtWave jobs" into a flexible MongoDB query
+function buildEmailSearchQuery(rawQuery, userId) {
+  const cleanQuery = rawQuery.replace(/["']/g, "").trim();
+  const stopWords = new Set(['the', 'and', 'for', 'from', 'with', 'about', 'emails', 'email', 'mail']);
+  
+  const tokens = cleanQuery
+    .split(/\s+/)
+    .map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')) // escape regex chars
+    .map(w => (w.length > 3 && w.endsWith('s') ? w.slice(0, -1) : w)) // "jobs" -> "job"
+    .filter(w => w.length > 1 && !stopWords.has(w.toLowerCase()));
+
+  if (tokens.length === 0) {
+    const fallbackRegex = new RegExp(cleanQuery, 'i');
+    return {
+      userId,
+      $or: [{ subject: fallbackRegex }, { snippet: fallbackRegex }, { sender: fallbackRegex }, { body: fallbackRegex }]
+    };
+  }
+
+  // Every meaningful word must appear somewhere in the email (subject, sender, snippet, or body)
+  return {
+    userId,
+    $and: tokens.map(token => {
+      const regex = new RegExp(token, 'i');
+      return {
+        $or: [{ subject: regex }, { snippet: regex }, { sender: regex }, { body: regex }]
+      };
+    })
+  };
+}
+
 async function searchDatabase(query, userId) {
-  const cleanQuery = query.replace(/["']/g, "").trim();
-  console.log(`🔍 Orchestrator DB Search: "${cleanQuery}"`);
-  
-  const regex = new RegExp(cleanQuery, 'i'); // 'i' makes it case-insensitive
-  
-  const results = await Email.find({
-    userId: userId,
-    $or: [
-      { subject: regex }, 
-      { snippet: regex }, 
-      { sender: regex },
-      { body: regex } // <--- Now it searches the full email content!
-    ]
-  }).limit(5);
+  console.log(`🔍 Orchestrator DB Search: "${query}"`);
+  const mongoQuery = buildEmailSearchQuery(query, userId);
+
+  const results = await Email.find(mongoQuery)
+    .sort({ date: -1 }) // <-- Newest emails first!
+    .limit(15);         // <-- Increased from 5
 
   if (results.length === 0) return "No matching emails found in database.";
-  
-  return results.map(e => `From: ${e.sender}\nDate: ${e.date}\nSubject: ${e.subject}\nSnippet: ${e.snippet}\nBody: ${e.body.substring(0, 500)}...`).join('\n\n---\n\n');
+
+  return results
+    .map(e => `From: ${e.sender}\nDate: ${e.date}\nSubject: ${e.subject}\nSnippet: ${e.snippet}\nBody: ${(e.body || '').substring(0, 500)}...`)
+    .join('\n\n---\n\n');
 }
 
 // 1. GROQ INFERENCE (Switched to highly stable legacy ID)
@@ -103,10 +128,11 @@ CATEGORIZE: [keyword] >>> [folder name]
 Example: "Sort my Hackathon emails into the Tech folder" -> CATEGORIZE: Hackathon >>> Tech
 If it is a general greeting, reply conversationally.`;
 
-  const messages = [
-    { role: 'system', content: systemPrompt },
-    { role: 'user', content: taskInstruction }
-  ];
+const messages = [
+  { role: 'system', content: systemPrompt },
+  ...history.slice(-6), // keep recent context
+  { role: 'user', content: taskInstruction }
+];
 
   let rawResponse = '';
 

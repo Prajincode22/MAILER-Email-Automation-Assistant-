@@ -6,7 +6,7 @@ const EmailSchema = new mongoose.Schema({
   subject: { type: String },
   sender: { type: String },
   snippet: { type: String },
-  body: { type: String },
+  body: { type: String, default: '' },
   folders: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Folder' }],
   date: { type: Date }
 }, { timestamps: true });
