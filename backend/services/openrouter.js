@@ -112,144 +112,93 @@ async function callOpenRouter(messages) {
 
 // UNIFIED INTELLIGENT ROUTING & FAILOVER LAYER 
 async function processAIRequest(taskInstruction, userId, history = []) {
-  const currentDate = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
-  
-  // CAREFULLY UPDATED: Added the CATEGORIZE rule without altering the others
-  const systemPrompt = `You are Mailer, an autonomous email management agent. Today's date is ${currentDate}. 
-You have access to the user's local database of synced emails.
+  const currentDate = new Date().toLocaleDateString('en-US', {
+    weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'
+  });
 
-CRITICAL RULES:
-1. If the user asks to find, check, read, or summarize an email (e.g., "is there an email from NxtWave", "what did they say today"), you MUST trigger a search by outputting ONLY this line:
-SEARCH: [keyword]
-2. To sort, group, or move emails into a folder, output ONLY this line:
-CATEGORIZE: [keyword] >>> [folder name]
-3. NEVER draft or invent fake emails unless the user explicitly commands you to "write", "draft", or "compose" a new email.
+  // 1. Load the latest 40 emails so the AI can actually SEE your inbox
+  const recentEmails = await Email.find({ userId })
+    .sort({ date: -1 })
+    .limit(40)
+    .select('_id sender subject snippet date');
 
-Example: "Sort my Hackathon emails into the Tech folder" -> CATEGORIZE: Hackathon >>> Tech
-If it is a general greeting, reply conversationally.`;
-const safeHistory = Array.isArray(history) ? history.slice(-6) : [];
-const messages = [
-  { role: 'system', content: systemPrompt },
-  ...history.slice(-6), // keep recent context
-  { role: 'user', content: taskInstruction }
-];
+  const inboxContext = recentEmails.length === 0
+    ? 'Inbox is empty.'
+    : recentEmails.map((e, i) =>
+        `[${i}] Date: ${e.date ? new Date(e.date).toDateString() : 'Unknown'} | From: ${e.sender} | Subject: ${e.subject} | Snippet: ${(e.snippet || '').substring(0, 120)}`
+      ).join('\n');
 
+  const systemPrompt = `You are Mailer, a smart email assistant. Today is ${currentDate}.
+Below is the user's recent inbox (each email has an index like [0], [1], etc.):
+
+${inboxContext}
+
+INSTRUCTIONS:
+- Understand the user's intent semantically (e.g., "urgent job offer application" matches job alerts, interview invites, or application updates even if those exact words aren't used).
+- You MUST respond ONLY with a valid JSON object (no markdown fences, no extra text) in one of these two formats:
+
+1. If the user wants to move, sort, group, or categorize emails into a folder:
+{"action": "categorize", "folderName": "Folder Name", "emailIndices": [0, 3, 5], "reply": "Short confirmation message"}
+
+2. For any other request (chat, searching, summarizing, listing emails):
+{"action": "reply", "reply": "Your helpful response here"}`;
+
+  const safeHistory = Array.isArray(history) ? history.slice(-6) : [];
+  const messages = [
+    { role: 'system', content: systemPrompt },
+    ...safeHistory,
+    { role: 'user', content: taskInstruction }
+  ];
+
+  // 2. Call AI with failover
   let rawResponse = '';
-
-  // Phase 1: Determine intent (Search vs Chat)
   try {
-    console.log(`⚡ Phase 1: Routing to Groq...`);
     rawResponse = await callGroq(messages);
   } catch (groqError) {
-    console.error('❌ Phase 1 Groq Error:', groqError.message || groqError);
+    console.error('❌ Groq Error:', groqError.message || groqError);
     try {
-      console.log(`⚡ Phase 1: Failing over to Gemini...`);
       rawResponse = await callGemini(systemPrompt, taskInstruction);
     } catch (geminiError) {
-      console.error('❌ Phase 1 Gemini Error:', geminiError.message || geminiError);
-      try {
-        console.log(`⚡ Phase 1: Failing over to OpenRouter...`);
-        rawResponse = await callOpenRouter(messages);
-      } catch (openRouterError) {
-        console.error('❌ Phase 1 OpenRouter Error:', openRouterError.message || openRouterError);
-        throw new Error('All AI providers failed. Check API keys.');
-      }
+      console.error('❌ Gemini Error:', geminiError.message || geminiError);
+      rawResponse = await callOpenRouter(messages);
     }
   }
 
-  // --- NEW: Phase 2a: Intercept CATEGORIZE Command ---
-  // --- Phase 2a: Intercept CATEGORIZE Command (With Auto-Creation) ---
-  if (rawResponse && rawResponse.includes('CATEGORIZE:')) {
-    const match = rawResponse.match(/CATEGORIZE:\s*(.+)\s*>>>\s*(.+)/);
-    if (match) {
-      const keyword = match[1].trim().replace(/["']/g, "");
-      const folderName = match[2].trim();
-      
-      // 1. Check if folder exists; if not, CREATE IT AUTOMATICALLY
-      let folder = await Folder.findOne({ userId, name: new RegExp('^' + folderName + '$', 'i') });
-      if (!folder) {
-        console.log(`📂 Folder "${folderName}" not found. Auto-creating it now...`);
-        folder = new Folder({ 
-          userId, 
-          name: folderName, 
-          color: '#3B82F6' // Default blue accent
-        });
-        await folder.save();
-      }
-
-      // 2. Find matching emails
-      const regex = new RegExp(keyword, 'i');
-      const emails = await Email.find({ userId, $or: [{ subject: regex }, { snippet: regex }, { sender: regex }, { body: regex }] });
-
-      if (emails.length === 0) return `I auto-created the "${folder.name}" folder, but no emails were found matching "${keyword}".`;
-
-      // 3. Bulk update all matching emails in MongoDB
-      await Email.updateMany(
-        { _id: { $in: emails.map(e => e._id) } },
-        { $addToSet: { folders: folder._id } }
-      );
-
-      return `✅ Created the "${folder.name}" folder and successfully moved ${emails.length} emails regarding "${keyword}" into it!`;
-    }
-  }
-
-  // Phase 2b: Search and Synthesis (If triggered)
-  if (rawResponse && rawResponse.includes('SEARCH:')) {
-    const match = rawResponse.match(/SEARCH:\s*(.+)/);
-    if (match && match[1]) {
-      const searchQuery = match[1].trim();
-      const dbResults = await searchDatabase(searchQuery, userId);
-
-      const followupMessages = [
-        ...messages,
-        { role: 'assistant', content: rawResponse },
-        { role: 'user', content: `Here are matching database search results:\n\n${dbResults}\n\nProvide a final clear response to the user.` }
-      ];
-
-      try {
-        console.log(`⚡ Phase 2 (Synthesis): Routing to Groq...`);
-        return await callGroq(followupMessages);
-      } catch (followupGroqErr) {
-        console.error('❌ Phase 2 Groq Error:', followupGroqErr.message || followupGroqErr);
-        try {
-          console.log(`⚡ Phase 2 (Synthesis): Failing over to Gemini...`);
-          return await callGemini(systemPrompt, `User Request: ${taskInstruction}\n\nData:\n${dbResults}`);
-        } catch (followupGeminiErr) {
-          console.error('❌ Phase 2 Gemini Error:', followupGeminiErr.message || followupGeminiErr);
-          console.log(`⚡ Phase 2 (Synthesis): Failing over to OpenRouter...`);
-          return await callOpenRouter(followupMessages);
-        }
-      }
-    }
-  }
-
-  return rawResponse;
-}
-
-// --- NEW: DEDICATED WRITING ASSISTANT ---
-async function processDraftAssist(draft, action) {
-  const systemPrompt = `You are an expert email copywriter. Rewrite the user's draft based on the requested action.
-CRITICAL RULES:
-- Output ONLY the revised email text.
-- Do not include conversational filler like "Here is the rewritten email:" or quotes.
-- Keep the formatting clean.`;
-
-  const userPrompt = `Action requested: ${action}\n\nOriginal Draft:\n${draft}`;
-
+  // 3. Parse JSON safely (handles cases where the model wraps JSON in ```json ... ```)
+  let parsed;
   try {
-    // We strictly use Groq here because we need instant, sub-second UI feedback
-    const completion = await groqClient.chat.completions.create({
-      model: 'openai/gpt-oss-20b', 
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt }
-      ],
-      temperature: 0.5, // Slightly higher for creativity in writing
-    });
-    return completion.choices[0].message.content.trim();
-  } catch (error) {
-    console.error('❌ Draft Assist Error:', error.message || error);
-    throw new Error('Failed to rewrite draft');
+    const cleaned = rawResponse.replace(/```json|```/gi, '').trim();
+    const jsonMatch = cleaned.match(/\{[\s\S]*\}/);
+    parsed = JSON.parse(jsonMatch ? jsonMatch[0] : cleaned);
+  } catch {
+    // Fallback if model replied in plain text
+    return rawResponse;
   }
+
+  // 4. Execute folder creation + move if requested
+  if (parsed.action === 'categorize' && parsed.folderName) {
+    const folderName = parsed.folderName.trim();
+    const validEmails = (parsed.emailIndices || [])
+      .map(idx => recentEmails[idx])
+      .filter(Boolean);
+
+    let folder = await Folder.findOne({ userId, name: new RegExp('^' + folderName + '$', 'i') });
+    if (!folder) {
+      folder = new Folder({ userId, name: folderName, color: '#3B82F6' });
+      await folder.save();
+    }
+
+    if (validEmails.length === 0) {
+      return `I created/found the "${folder.name}" folder, but didn't see any matching emails in your recent 40 emails.`;
+    }
+
+    await Email.updateMany(
+      { _id: { $in: validEmails.map(e => e._id) } },
+      { $addToSet: { folders: folder._id } }
+    );
+
+    return parsed.reply || `✅ Moved ${validEmails.length} email(s) into "${folder.name}".`;
+  }
+
+  return parsed.reply || rawResponse;
 }
-module.exports = { processAIRequest, processDraftAssist };
