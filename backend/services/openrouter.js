@@ -111,7 +111,7 @@ async function callOpenRouter(messages) {
 }
 
 // UNIFIED INTELLIGENT ROUTING & FAILOVER LAYER 
-async function processAIRequest(taskInstruction, userId) {
+async function processAIRequest(taskInstruction, userId, history = []) {
   const currentDate = new Date().toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
   
   // CAREFULLY UPDATED: Added the CATEGORIZE rule without altering the others
@@ -127,7 +127,7 @@ CATEGORIZE: [keyword] >>> [folder name]
 
 Example: "Sort my Hackathon emails into the Tech folder" -> CATEGORIZE: Hackathon >>> Tech
 If it is a general greeting, reply conversationally.`;
-
+const safeHistory = Array.isArray(history) ? history.slice(-6) : [];
 const messages = [
   { role: 'system', content: systemPrompt },
   ...history.slice(-6), // keep recent context
