@@ -202,3 +202,31 @@ INSTRUCTIONS:
 
   return parsed.reply || rawResponse;
 }
+// --- NEW: DEDICATED WRITING ASSISTANT ---
+async function processDraftAssist(draft, action) {
+  const systemPrompt = `You are an expert email copywriter. Rewrite the user's draft based on the requested action.
+CRITICAL RULES:
+- Output ONLY the revised email text.
+- Do not include conversational filler like "Here is the rewritten email:" or quotes.
+- Keep the formatting clean.`;
+
+  const userPrompt = `Action requested: ${action}\n\nOriginal Draft:\n${draft}`;
+
+  try {
+    // We strictly use Groq here because we need instant, sub-second UI feedback
+    const completion = await groqClient.chat.completions.create({
+      model: 'openai/gpt-oss-20b', 
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt }
+      ],
+      temperature: 0.5, // Slightly higher for creativity in writing
+    });
+    return completion.choices[0].message.content.trim();
+  } catch (error) {
+    console.error('❌ Draft Assist Error:', error.message || error);
+    throw new Error('Failed to rewrite draft');
+  }
+}
+
+module.exports = { processAIRequest, processDraftAssist };
