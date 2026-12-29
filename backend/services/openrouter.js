@@ -3,6 +3,8 @@ const { GoogleGenAI } = require('@google/genai');
 const OpenAI = require('openai');
 const Email = require('../models/Email');
 const Folder = require('../models/Folder');
+const { google } = require('googleapis');
+const User = require('../models/User');
 
 // Initialize providers safely
 const groqClient = new Groq({ apiKey: process.env.GROQ_API_KEY });
@@ -135,12 +137,16 @@ ${inboxContext}
 
 INSTRUCTIONS:
 - Understand the user's intent semantically (e.g., "urgent job offer application" matches job alerts, interview invites, or application updates even if those exact words aren't used).
-- You MUST respond ONLY with a valid JSON object (no markdown fences, no extra text) in one of these two formats:
+NEVER claim you created a calendar event or reminder in a "reply" action. To create one, you MUST use the "create_event" action.
+- You MUST respond ONLY with a valid JSON object (no markdown fences, no extra text) in one of these three formats:
 
 1. If the user wants to move, sort, group, or categorize emails into a folder:
 {"action": "categorize", "folderName": "Folder Name", "emailIndices": [0, 3, 5], "reply": "Short confirmation message"}
 
-2. For any other request (chat, searching, summarizing, listing emails):
+2. If the user wants to create a calendar event or set a reminder on Google Calendar:
+{"action": "create_event", "summary": "Event Title", "description": "Short details", "startTime": "2026-12-30T10:00:00+05:30", "endTime": "2026-12-30T11:00:00+05:30", "reminderMinutes": 30, "reply": "Short confirmation message"}
+
+3. For any other request (chat, searching, summarizing, listing emails):
 {"action": "reply", "reply": "Your helpful response here"}`;
 
   const safeHistory = Array.isArray(history) ? history.slice(-6) : [];
@@ -198,6 +204,46 @@ INSTRUCTIONS:
     );
 
     return parsed.reply || `✅ Moved ${validEmails.length} email(s) into "${folder.name}".`;
+  }
+  if (parsed.action === 'create_event' && parsed.summary && parsed.startTime) {
+    const user = await User.findById(userId);
+    if (!user || !user.tokens) {
+      return 'Could not access your Google Calendar. Please sign in with Google again.';
+    }
+
+    try {
+      const oauth2Client = new google.auth.OAuth2(
+        process.env.GOOGLE_CLIENT_ID,
+        process.env.GOOGLE_CLIENT_SECRET
+      );
+      oauth2Client.setCredentials(user.tokens);
+
+      const calendar = google.calendar({ version: 'v3', auth: oauth2Client });
+
+      const startDate = new Date(parsed.startTime);
+      const endDate = parsed.endTime
+        ? new Date(parsed.endTime)
+        : new Date(startDate.getTime() + 60 * 60 * 1000);
+
+      const eventRes = await calendar.events.insert({
+        calendarId: 'primary',
+        requestBody: {
+          summary: parsed.summary,
+          description: parsed.description || '',
+          start: { dateTime: startDate.toISOString(), timeZone: 'Asia/Kolkata' },
+          end: { dateTime: endDate.toISOString(), timeZone: 'Asia/Kolkata' },
+          reminders: {
+            useDefault: false,
+            overrides: [{ method: 'popup', minutes: parsed.reminderMinutes || 30 }]
+          }
+        }
+      });
+
+      return `${parsed.reply || `Added "${parsed.summary}" to your Google Calendar.`}\n\n[Open Event in Google Calendar](${eventRes.data.htmlLink})`;
+    } catch (calError) {
+      console.error('Calendar Insert Error:', calError.message || calError);
+      return `Failed to add event to Google Calendar: ${calError.message}`;
+    }
   }
 
   return parsed.reply || rawResponse;
