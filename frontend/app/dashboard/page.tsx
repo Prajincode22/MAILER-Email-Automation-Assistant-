@@ -2,23 +2,23 @@
 
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useState, useEffect, useRef } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 
 function DashboardContent() {
   const searchParams = useSearchParams();
   const userId = searchParams.get('userId');
-  
-  // Updated to handle custom folder IDs as views
+
   const [activeView, setActiveView] = useState<string>('inbox');
-const [emails, setEmails] = useState<any[]>([]);
+  const [emails, setEmails] = useState<any[]>([]);
   const [isSyncing, setIsSyncing] = useState(false);
   const [selectedEmail, setSelectedEmail] = useState<any>(null);
 
-  // Chat & Compose State
   const [prompt, setPrompt] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [chatHistory, setChatHistory] = useState<{ role: 'user' | 'ai', text: string }[]>([]);
   const chatEndRef = useRef<HTMLDivElement>(null);
-  
+
   const [isComposeOpen, setIsComposeOpen] = useState(false);
   const [composeTo, setComposeTo] = useState('');
   const [composeSubject, setComposeSubject] = useState('');
@@ -26,12 +26,11 @@ const [emails, setEmails] = useState<any[]>([]);
   const [isWriting, setIsWriting] = useState(false);
   const [isSending, setIsSending] = useState(false);
 
-  // --- NEW: Folder State ---
   const [folders, setFolders] = useState<any[]>([]);
   const [isFolderModalOpen, setIsFolderModalOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [newFolderColor, setNewFolderColor] = useState('#3B82F6');
-  const folderColors = ['#3B82F6', '#EF4444', '#10B981', '#F59E0B', '#8B5CF6']; // Blue, Red, Green, Yellow, Purple
+  const folderColors = ['#3B82F6', '#EF4444', '#10B981', '#F59E0B', '#8B5CF6'];
 
   useEffect(() => {
     if (activeView === 'agent') chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -67,7 +66,12 @@ const [emails, setEmails] = useState<any[]>([]);
   const handleAiSubmit = async () => {
     if (!prompt.trim()) return;
     const userMessage = prompt;
-    setPrompt(''); 
+    const formattedHistory = chatHistory.slice(-6).map(m => ({
+      role: m.role === 'ai' ? 'assistant' : 'user',
+      content: m.text
+    }));
+
+    setPrompt('');
     setChatHistory(prev => [...prev, { role: 'user', text: userMessage }]);
     setIsProcessing(true);
 
@@ -75,12 +79,12 @@ const [emails, setEmails] = useState<any[]>([]);
       const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/ai/process`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ taskInstruction: userMessage, userId: userId }),
+        body: JSON.stringify({ taskInstruction: userMessage, userId: userId, history: formattedHistory }),
       });
       if (response.ok) {
         const data = await response.json();
         setChatHistory(prev => [...prev, { role: 'ai', text: data.result }]);
-        fetchData(); // Refresh emails after AI processing
+        fetchData();
       } else {
         setChatHistory(prev => [...prev, { role: 'ai', text: '❌ Failed to get a response.' }]);
       }
@@ -132,8 +136,6 @@ const [emails, setEmails] = useState<any[]>([]);
     }
   };
 
-  // --- NEW: Create Folder Handler ---
-// --- NEW: Create Folder Handler ---
   const handleCreateFolder = async () => {
     if (!newFolderName.trim()) return;
     try {
@@ -155,7 +157,6 @@ const [emails, setEmails] = useState<any[]>([]);
     }
   };
 
-  // --- NEW: Assign Folder Handler ---
   const handleAssignFolder = async (emailId: string, folderId: string) => {
     try {
       const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/email/assign`, {
@@ -164,7 +165,6 @@ const [emails, setEmails] = useState<any[]>([]);
         body: JSON.stringify({ userId, emailId, folderId })
       });
       if (res.ok) {
-        // Instantly update the UI state so the pill turns active
         setEmails(prev => prev.map((e: any) => e._id === emailId ? { ...e, folders: [...(e.folders || []), folderId] } : e));
       }
     } catch (error) {
@@ -172,18 +172,15 @@ const [emails, setEmails] = useState<any[]>([]);
     }
   };
 
-  // Filter emails based on the active view
-  const displayedEmails = activeView === 'inbox' 
-    ? emails 
+  const displayedEmails = activeView === 'inbox'
+    ? emails
     : emails.filter((e: any) => e.folders && e.folders.includes(activeView));
 
   return (
     <div className="flex h-screen w-full bg-gray-50 overflow-hidden relative">
-      
-      {/* SIDEBAR */}
       <div className="w-64 bg-gray-900 text-white flex flex-col p-4 z-10 overflow-y-auto">
         <h2 className="text-xl font-bold mb-8">Mailer</h2>
-        
+
         <button onClick={() => setIsComposeOpen(true)} className="w-full bg-white text-gray-900 font-bold py-3 rounded-lg mb-6 shadow-sm hover:bg-gray-100 transition">
           + Compose Email
         </button>
@@ -193,16 +190,15 @@ const [emails, setEmails] = useState<any[]>([]);
           <button onClick={() => setActiveView('agent')} className={`w-full text-left px-4 py-2 rounded flex justify-between items-center ${activeView === 'agent' ? 'bg-blue-600' : 'hover:bg-gray-800'}`}> Agent Mode</button>
         </nav>
 
-        {/* --- NEW: Folders Section --- */}
         <div className="flex justify-between items-center mb-2 px-2">
           <span className="text-xs font-bold text-gray-400 uppercase tracking-wider">Folders</span>
           <button onClick={() => setIsFolderModalOpen(true)} className="text-gray-400 hover:text-white text-lg leading-none">+</button>
         </div>
         <nav className="space-y-1">
           {folders.map(folder => (
-            <button 
-              key={folder._id} 
-              onClick={() => { setActiveView(folder._id); setSelectedEmail(null); }} 
+            <button
+              key={folder._id}
+              onClick={() => { setActiveView(folder._id); setSelectedEmail(null); }}
               className={`w-full text-left px-4 py-2 rounded flex items-center gap-3 ${activeView === folder._id ? 'bg-gray-800' : 'hover:bg-gray-800'}`}
             >
               <div className="w-3 h-3 rounded-full" style={{ backgroundColor: folder.color }}></div>
@@ -213,7 +209,6 @@ const [emails, setEmails] = useState<any[]>([]);
         </nav>
       </div>
 
-{/* MAIN CONTENT AREA */}
       <div className="flex-1 flex flex-col bg-white h-screen z-0">
         <div className="h-16 border-b flex items-center justify-between px-6 bg-white shrink-0">
           <h1 className="text-lg font-semibold text-gray-800">
@@ -225,16 +220,14 @@ const [emails, setEmails] = useState<any[]>([]);
         </div>
 
         <div className="flex-1 overflow-hidden relative flex flex-col">
-          {/* Inbox / Folder View */}
           {activeView !== 'agent' && (
             <div className="h-full overflow-y-auto p-6 bg-gray-50">
               {selectedEmail ? (
                 <div className="bg-white border border-gray-200 rounded-xl p-8 shadow-sm max-w-4xl mx-auto">
                   <button onClick={() => setSelectedEmail(null)} className="mb-6 text-sm font-medium text-blue-600 hover:text-blue-800">&larr; Back to List</button>
-                  
+
                   <h2 className="text-2xl font-bold text-gray-900 mb-4">{selectedEmail.subject}</h2>
-                  
-                  {/* NEW: Folder Tags in Reading Pane */}
+
                   {folders.length > 0 && (
                     <div className="flex flex-wrap gap-2 mb-6">
                       {folders.map(f => {
@@ -260,7 +253,7 @@ const [emails, setEmails] = useState<any[]>([]);
                 </div>
               ) : (
                 <div className="space-y-3 max-w-5xl mx-auto">
-                  {displayedEmails.length === 0 ? <p className="text-gray-500 text-center mt-10">No emails here.</p> : 
+                  {displayedEmails.length === 0 ? <p className="text-gray-500 text-center mt-10">No emails here.</p> :
                     displayedEmails.map((email: any) => (
                       <div key={email._id} onClick={() => setSelectedEmail(email)} className="p-4 bg-white border border-gray-200 rounded-lg hover:shadow-md cursor-pointer">
                         <div className="flex justify-between items-start mb-1">
@@ -277,19 +270,56 @@ const [emails, setEmails] = useState<any[]>([]);
             </div>
           )}
 
-          {/* AI Agent Mode */}
           {activeView === 'agent' && (
             <div className="flex-1 flex flex-col p-6 h-full max-w-4xl w-full mx-auto">
-              {/* ... (Agent chat history code remains the same) ... */}
               <div className="flex-1 overflow-y-auto mb-4 pb-4 pr-2">
                 {chatHistory.length === 0 ? (
                   <div className="h-full flex items-center justify-center text-gray-400"><p>No messages yet.</p></div>
                 ) : (
                   chatHistory.map((msg, index) => (
                     <div key={index} className={`mb-6 flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                      <div className={`p-4 rounded-xl max-w-3xl whitespace-pre-wrap ${msg.role === 'user' ? 'bg-blue-600 text-white' : 'bg-white border border-gray-200 text-gray-800 shadow-sm'}`}>
+                      <div className={`p-4 rounded-xl max-w-3xl ${msg.role === 'user' ? 'bg-blue-600 text-white whitespace-pre-wrap' : 'bg-white border border-gray-200 text-gray-800 shadow-sm overflow-x-auto'}`}>
                         {msg.role === 'ai' && <p className="text-xs font-bold mb-2 text-blue-600">Mailer</p>}
-                        {msg.text}
+                        {msg.role === 'user' ? (
+                          msg.text
+                        ) : (
+                          <ReactMarkdown
+                            remarkPlugins={[remarkGfm]}
+                            components={{
+                              a: ({ node, ...props }: any) => (
+                                <a
+                                  className="text-blue-600 underline hover:text-blue-800 font-medium"
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  {...props}
+                                />
+                              ),
+                              table: ({ node, ...props }: any) => (
+                                <table className="w-full border-collapse border border-gray-300 my-2 text-sm" {...props} />
+                              ),
+                              thead: ({ node, ...props }: any) => (
+                                <thead className="bg-gray-100" {...props} />
+                              ),
+                              th: ({ node, ...props }: any) => (
+                                <th className="border border-gray-300 px-3 py-1.5 text-left font-semibold" {...props} />
+                              ),
+                              td: ({ node, ...props }: any) => (
+                                <td className="border border-gray-300 px-3 py-1.5 align-top" {...props} />
+                              ),
+                              ul: ({ node, ...props }: any) => (
+                                <ul className="list-disc pl-5 my-1 space-y-1" {...props} />
+                              ),
+                              ol: ({ node, ...props }: any) => (
+                                <ol className="list-decimal pl-5 my-1 space-y-1" {...props} />
+                              ),
+                              p: ({ node, ...props }: any) => (
+                                <p className="mb-2 last:mb-0" {...props} />
+                              ),
+                            }}
+                          >
+                            {msg.text}
+                          </ReactMarkdown>
+                        )}
                       </div>
                     </div>
                   ))
@@ -299,7 +329,7 @@ const [emails, setEmails] = useState<any[]>([]);
               </div>
 
               <div className="relative shrink-0">
-                <textarea 
+                <textarea
                   value={prompt} onChange={(e) => setPrompt(e.target.value)}
                   onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleAiSubmit(); } }}
                   className="w-full bg-white border border-gray-300 rounded-xl p-4 pr-16 shadow-sm focus:ring-2 focus:ring-blue-500 outline-none text-gray-900"
@@ -314,7 +344,6 @@ const [emails, setEmails] = useState<any[]>([]);
         </div>
       </div>
 
-      {/* --- NEW: FOLDER CREATION MODAL --- */}
       {isFolderModalOpen && (
         <div className="absolute inset-0 bg-black bg-opacity-50 z-50 flex justify-center items-center p-4">
           <div className="bg-white rounded-xl shadow-2xl w-full max-w-sm flex flex-col overflow-hidden">
@@ -344,11 +373,9 @@ const [emails, setEmails] = useState<any[]>([]);
         </div>
       )}
 
-      {/* COMPOSE MODAL OVERLAY (Unchanged) */}
       {isComposeOpen && (
         <div className="absolute inset-0 bg-black bg-opacity-50 z-50 flex justify-center items-center p-4">
-           {/* ... Compose Modal Content ... */}
-           <div className="bg-white rounded-xl shadow-2xl w-full max-w-2xl flex flex-col overflow-hidden">
+          <div className="bg-white rounded-xl shadow-2xl w-full max-w-2xl flex flex-col overflow-hidden">
             <div className="bg-gray-900 px-6 py-4 flex justify-between items-center">
               <h3 className="text-white font-bold">New Message</h3>
               <button onClick={() => setIsComposeOpen(false)} className="text-gray-400 hover:text-white">&times;</button>
@@ -357,9 +384,9 @@ const [emails, setEmails] = useState<any[]>([]);
               <input type="email" placeholder="To" value={composeTo} onChange={(e) => setComposeTo(e.target.value)} className="border-b border-gray-200 py-2 outline-none text-gray-800" />
               <input type="text" placeholder="Subject" value={composeSubject} onChange={(e) => setComposeSubject(e.target.value)} className="border-b border-gray-200 py-2 outline-none text-gray-800 font-semibold" />
               <div className="relative">
-                <textarea 
+                <textarea
                   value={composeBody} onChange={(e) => setComposeBody(e.target.value)}
-                  placeholder="Write your email here..." 
+                  placeholder="Write your email here..."
                   className={`w-full h-64 border border-gray-200 rounded-lg p-4 outline-none resize-none text-gray-800 ${isWriting ? 'opacity-50' : 'opacity-100'}`}
                 />
                 {isWriting && <div className="absolute inset-0 flex items-center justify-center"><span className="bg-gray-900 text-white px-4 py-2 rounded-lg shadow animate-pulse">✨ AI is rewriting...</span></div>}
@@ -380,7 +407,6 @@ const [emails, setEmails] = useState<any[]>([]);
           </div>
         </div>
       )}
-
     </div>
   );
 }
